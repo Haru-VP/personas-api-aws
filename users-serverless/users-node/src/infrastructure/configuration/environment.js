@@ -5,3 +5,8 @@ export const requiredVariable = (environment, name) => {
   }
   return value;
 };
+
+export const AWS_CLIENT_CONFIGURATION = Object.freeze({
+  maxAttempts: 2,
+  requestHandler: { connectionTimeout: 2000, requestTimeout: 4000 },
+});

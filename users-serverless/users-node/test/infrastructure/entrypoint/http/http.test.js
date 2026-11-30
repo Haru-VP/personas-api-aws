@@ -33,23 +33,35 @@ describe('HttpRequestReader', () => {
 
 describe('HttpResponseFactory', () => {
   const factory = new HttpResponseFactory();
+  const securityHeaders = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
 
-  it('ok returns 200 with JSON', () => {
+  it('ok returns 200 with JSON and security headers', () => {
     assert.deepEqual(factory.ok({ id: '1' }), {
       statusCode: 200,
-      headers: { 'Content-Type': 'application/json; charset=utf-8' },
+      headers: { 'Content-Type': 'application/json; charset=utf-8', ...securityHeaders },
       body: '{"id":"1"}',
     });
   });
 
-  it('noContent returns 204 without body', () => {
-    assert.deepEqual(factory.noContent(), { statusCode: 204 });
+  it('noContent returns 204 without body and with security headers', () => {
+    assert.deepEqual(factory.noContent(), { statusCode: 204, headers: securityHeaders });
   });
 
-  it('error returns the status code and message', () => {
-    const response = factory.error(404, 'No existe');
+  it('problem returns an RFC 7807 body with the problem content type', () => {
+    const response = factory.problem(404, 'El usuario no existe', '/users/1');
 
     assert.equal(response.statusCode, 404);
-    assert.equal(response.body, '{"message":"No existe"}');
+    assert.deepEqual(response.headers, { 'Content-Type': 'application/problem+json; charset=utf-8', ...securityHeaders });
+    assert.deepEqual(JSON.parse(response.body), {
+      type: 'about:blank',
+      title: 'Recurso no encontrado',
+      status: 404,
+      detail: 'El usuario no existe',
+      instance: '/users/1',
+    });
+  });
+
+  it('problem uses the default title for a status without a known title', () => {
+    assert.equal(JSON.parse(factory.problem(418, 'detalle', '/users').body).title, 'Error');
   });
 });

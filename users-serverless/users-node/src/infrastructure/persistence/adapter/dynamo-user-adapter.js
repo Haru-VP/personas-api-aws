@@ -3,6 +3,20 @@ import { User } from '../../../domain/model/user.js';
 import { UserPersistencePort } from '../../../domain/repositoryport/user-persistence-port.js';
 
 const EMAIL_CONDITION = 'email = :email';
+const ITEM_EXISTS_CONDITION = 'attribute_exists(id)';
+const CONDITIONAL_CHECK_FAILED = 'ConditionalCheckFailedException';
+
+const succeededUnlessConditionFailed = async (operation) => {
+  try {
+    await operation();
+    return true;
+  } catch (error) {
+    if (error?.name === CONDITIONAL_CHECK_FAILED) {
+      return false;
+    }
+    throw error;
+  }
+};
 
 export class DynamoUserAdapter extends UserPersistencePort {
   #documentClient;
@@ -16,14 +30,16 @@ export class DynamoUserAdapter extends UserPersistencePort {
     this.#emailIndexName = emailIndexName;
   }
 
-  async saveUser(user) {
-    await this.#documentClient.send(
-      new PutCommand({
-        TableName: this.#tableName,
-        Item: { id: user.id, name: user.name, email: user.email },
-      }),
+  async updateExistingUser(user) {
+    return succeededUnlessConditionFailed(() =>
+      this.#documentClient.send(
+        new PutCommand({
+          TableName: this.#tableName,
+          Item: { id: user.id, name: user.name, email: user.email },
+          ConditionExpression: ITEM_EXISTS_CONDITION,
+        }),
+      ),
     );
-    return user;
   }
 
   async findById(id) {
@@ -47,6 +63,10 @@ export class DynamoUserAdapter extends UserPersistencePort {
   }
 
   async deleteById(id) {
-    await this.#documentClient.send(new DeleteCommand({ TableName: this.#tableName, Key: { id } }));
+    return succeededUnlessConditionFailed(() =>
+      this.#documentClient.send(
+        new DeleteCommand({ TableName: this.#tableName, Key: { id }, ConditionExpression: ITEM_EXISTS_CONDITION }),
+      ),
+    );
   }
 }

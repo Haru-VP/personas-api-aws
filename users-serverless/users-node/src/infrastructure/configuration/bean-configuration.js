@@ -6,12 +6,12 @@ import { HttpRequestReader } from '../entrypoint/http/http-request-reader.js';
 import { HttpResponseFactory } from '../entrypoint/http/http-response-factory.js';
 import { ApiExceptionHandler } from '../exceptionhandler/api-exception-handler.js';
 import { DynamoUserAdapter } from '../persistence/adapter/dynamo-user-adapter.js';
-import { requiredVariable } from './environment.js';
+import { AWS_CLIENT_CONFIGURATION, requiredVariable } from './environment.js';
 
 const USERS_TABLE_VARIABLE = 'USERS_TABLE';
 const USERS_EMAIL_INDEX_VARIABLE = 'USERS_EMAIL_INDEX';
 
-const documentClient = DynamoDBDocumentClient.from(new DynamoDBClient({}));
+const documentClient = DynamoDBDocumentClient.from(new DynamoDBClient(AWS_CLIENT_CONFIGURATION));
 const responseFactory = new HttpResponseFactory();
 
 export const beans = Object.freeze({

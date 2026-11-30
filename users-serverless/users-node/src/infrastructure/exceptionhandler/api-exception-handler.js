@@ -7,7 +7,7 @@ const HTTP_BAD_REQUEST = 400;
 const HTTP_NOT_FOUND = 404;
 const HTTP_CONFLICT = 409;
 const HTTP_INTERNAL_ERROR = 500;
-const INTERNAL_ERROR_MESSAGE = 'Error interno del servidor';
+const INTERNAL_ERROR_MESSAGE = 'Ocurrió un error inesperado, intenta de nuevo más tarde';
 
 const STATUS_BY_ERROR = new Map([
   [InvalidUserError, HTTP_BAD_REQUEST],
@@ -23,12 +23,12 @@ export class ApiExceptionHandler {
     this.#responseFactory = responseFactory;
   }
 
-  toResponse(error) {
+  toResponse(error, instance) {
     const statusCode = STATUS_BY_ERROR.get(error?.constructor);
     if (statusCode) {
-      return this.#responseFactory.error(statusCode, error.message);
+      return this.#responseFactory.problem(statusCode, error.message, instance);
     }
-    console.error('Unexpected error', error);
-    return this.#responseFactory.error(HTTP_INTERNAL_ERROR, INTERNAL_ERROR_MESSAGE);
+    console.error(`Unexpected error processing ${instance}`, error);
+    return this.#responseFactory.problem(HTTP_INTERNAL_ERROR, INTERNAL_ERROR_MESSAGE, instance);
   }
 }

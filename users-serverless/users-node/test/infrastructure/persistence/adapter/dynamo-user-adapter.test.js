@@ -19,14 +19,29 @@ describe('DynamoUserAdapter', () => {
     adapter = new DynamoUserAdapter(documentClient, TABLE, INDEX);
   });
 
-  it('saveUser puts the item with english attributes', async () => {
-    assert.equal(await adapter.saveUser(USER), USER);
+  const conditionFailed = () => Object.assign(new Error('The conditional request failed'), { name: 'ConditionalCheckFailedException' });
+
+  it('updateExistingUser puts the item only if it still exists', async () => {
+    assert.equal(await adapter.updateExistingUser(USER), true);
 
     assert.ok(sentCommand() instanceof PutCommand);
     assert.deepEqual(sentCommand().input, {
       TableName: TABLE,
       Item: { id: '1', name: 'Ana Gómez', email: 'ana@mail.com' },
+      ConditionExpression: 'attribute_exists(id)',
     });
+  });
+
+  it('updateExistingUser returns false when the item no longer exists', async () => {
+    documentClient.send.mock.mockImplementation(async () => Promise.reject(conditionFailed()));
+
+    assert.equal(await adapter.updateExistingUser(USER), false);
+  });
+
+  it('updateExistingUser propagates any other error', async () => {
+    documentClient.send.mock.mockImplementation(async () => Promise.reject(new Error('ProvisionedThroughputExceeded')));
+
+    await assert.rejects(adapter.updateExistingUser(USER), { message: 'ProvisionedThroughputExceeded' });
   });
 
   it('findById returns the user using a consistent read', async () => {
@@ -63,10 +78,16 @@ describe('DynamoUserAdapter', () => {
     assert.equal(await adapter.existsByEmail('nobody@mail.com'), false);
   });
 
-  it('deleteById deletes the item by key', async () => {
-    await adapter.deleteById('1');
+  it('deleteById deletes the item only if it exists', async () => {
+    assert.equal(await adapter.deleteById('1'), true);
 
     assert.ok(sentCommand() instanceof DeleteCommand);
-    assert.deepEqual(sentCommand().input, { TableName: TABLE, Key: { id: '1' } });
+    assert.deepEqual(sentCommand().input, { TableName: TABLE, Key: { id: '1' }, ConditionExpression: 'attribute_exists(id)' });
+  });
+
+  it('deleteById returns false when the item does not exist', async () => {
+    documentClient.send.mock.mockImplementation(async () => Promise.reject(conditionFailed()));
+
+    assert.equal(await adapter.deleteById('1'), false);
   });
 });

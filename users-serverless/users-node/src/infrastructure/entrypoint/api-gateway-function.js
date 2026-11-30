@@ -2,6 +2,6 @@ export const createApiGatewayFunction = (process, exceptionHandler) => async (ev
   try {
     return await process(event);
   } catch (error) {
-    return exceptionHandler.toResponse(error);
+    return exceptionHandler.toResponse(error, event?.rawPath);
   }
 };
