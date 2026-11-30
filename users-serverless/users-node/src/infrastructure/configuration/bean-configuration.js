@@ -6,17 +6,10 @@ import { HttpRequestReader } from '../entrypoint/http/http-request-reader.js';
 import { HttpResponseFactory } from '../entrypoint/http/http-response-factory.js';
 import { ApiExceptionHandler } from '../exceptionhandler/api-exception-handler.js';
 import { DynamoUserAdapter } from '../persistence/adapter/dynamo-user-adapter.js';
+import { requiredVariable } from './environment.js';
 
 const USERS_TABLE_VARIABLE = 'USERS_TABLE';
 const USERS_EMAIL_INDEX_VARIABLE = 'USERS_EMAIL_INDEX';
-
-export const requiredVariable = (environment, name) => {
-  const value = environment[name];
-  if (typeof value !== 'string' || value.trim() === '') {
-    throw new Error(`Missing environment variable ${name}`);
-  }
-  return value;
-};
 
 const documentClient = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const responseFactory = new HttpResponseFactory();

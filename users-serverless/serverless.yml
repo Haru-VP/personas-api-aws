@@ -94,6 +94,27 @@ functions:
           method: DELETE
           path: /users/{id}
 
+  sendEmails:
+    description: Emails a notification for every user created event in the queue
+    runtime: nodejs24.x
+    memorySize: 256
+    role: SendEmailsRole
+    environment:
+      NOTIFICATIONS_TOPIC_ARN:
+        Ref: UserNotificationsTopic
+    handler: users-node/src/infrastructure/entrypoint/send-emails-function.handler
+    package:
+      patterns:
+        - users-node/package.json
+        - users-node/src/**
+    events:
+      - sqs:
+          arn:
+            Fn::GetAtt: [UsersCreatedQueue, Arn]
+          batchSize: 10
+          maximumBatchingWindow: 5
+          functionResponseType: ReportBatchItemFailures
+
 resources:
   Resources:
     UsersTable:
