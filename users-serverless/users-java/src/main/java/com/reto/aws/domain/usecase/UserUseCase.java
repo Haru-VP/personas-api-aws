@@ -1,5 +1,6 @@
 package com.reto.aws.domain.usecase;
 
+import com.reto.aws.domain.eventport.IUserEventPublisherPort;
 import com.reto.aws.domain.exception.InvalidUserException;
 import com.reto.aws.domain.exception.UserAlreadyExistsException;
 import com.reto.aws.domain.exception.UserNotFoundException;
@@ -19,9 +20,11 @@ public class UserUseCase implements IUserServicePort {
     private static final String ID_REQUIRED_MESSAGE = "El id es obligatorio";
 
     private final IUserPersistencePort userPersistencePort;
+    private final IUserEventPublisherPort userEventPublisherPort;
 
-    public UserUseCase(IUserPersistencePort userPersistencePort) {
+    public UserUseCase(IUserPersistencePort userPersistencePort, IUserEventPublisherPort userEventPublisherPort) {
         this.userPersistencePort = userPersistencePort;
+        this.userEventPublisherPort = userEventPublisherPort;
     }
 
     @Override
@@ -31,7 +34,9 @@ public class UserUseCase implements IUserServicePort {
         if (userPersistencePort.existsByEmail(email)) {
             throw new UserAlreadyExistsException(email);
         }
-        return userPersistencePort.saveUser(new User(UUID.randomUUID().toString(), name, email));
+        User createdUser = userPersistencePort.saveUser(new User(UUID.randomUUID().toString(), name, email));
+        userEventPublisherPort.publishUserCreated(createdUser);
+        return createdUser;
     }
 
     @Override

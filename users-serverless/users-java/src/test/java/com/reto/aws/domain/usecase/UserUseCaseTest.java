@@ -1,5 +1,6 @@
 package com.reto.aws.domain.usecase;
 
+import com.reto.aws.domain.eventport.IUserEventPublisherPort;
 import com.reto.aws.domain.exception.InvalidUserException;
 import com.reto.aws.domain.exception.UserAlreadyExistsException;
 import com.reto.aws.domain.exception.UserNotFoundException;
@@ -11,6 +12,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -20,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -31,11 +34,14 @@ class UserUseCaseTest {
     @Mock
     private IUserPersistencePort userPersistencePort;
 
+    @Mock
+    private IUserEventPublisherPort userEventPublisherPort;
+
     private UserUseCase userUseCase;
 
     @BeforeEach
     void setUp() {
-        userUseCase = new UserUseCase(userPersistencePort);
+        userUseCase = new UserUseCase(userPersistencePort, userEventPublisherPort);
     }
 
     @Test
@@ -48,7 +54,9 @@ class UserUseCaseTest {
         assertNotNull(result.getId());
         assertEquals("Ana", result.getName());
         assertEquals("ana@mail.com", result.getEmail());
-        verify(userPersistencePort).saveUser(any(User.class));
+        InOrder order = inOrder(userPersistencePort, userEventPublisherPort);
+        order.verify(userPersistencePort).saveUser(any(User.class));
+        order.verify(userEventPublisherPort).publishUserCreated(result);
     }
 
     @ParameterizedTest
@@ -58,7 +66,7 @@ class UserUseCaseTest {
         User user = new User(null, name, "ana@mail.com");
 
         assertThrows(InvalidUserException.class, () -> userUseCase.createUser(user));
-        verifyNoInteractions(userPersistencePort);
+        verifyNoInteractions(userPersistencePort, userEventPublisherPort);
     }
 
     @ParameterizedTest
@@ -68,7 +76,7 @@ class UserUseCaseTest {
         User user = new User(null, "Ana", email);
 
         assertThrows(InvalidUserException.class, () -> userUseCase.createUser(user));
-        verifyNoInteractions(userPersistencePort);
+        verifyNoInteractions(userPersistencePort, userEventPublisherPort);
     }
 
     @Test
@@ -78,6 +86,7 @@ class UserUseCaseTest {
 
         assertThrows(UserAlreadyExistsException.class, () -> userUseCase.createUser(user));
         verify(userPersistencePort, never()).saveUser(any());
+        verifyNoInteractions(userEventPublisherPort);
     }
 
     @Test
