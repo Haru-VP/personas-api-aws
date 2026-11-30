@@ -338,6 +338,42 @@ resources:
                   Resource:
                     Ref: UserNotificationsTopic
 
+    DlqRedriveRole:
+      Type: AWS::IAM::Role
+      Properties:
+        RoleName: ${self:service}-${sls:stage}-dlq-redrive
+        Description: Operator role to redrive failed user created events from the DLQ
+        MaxSessionDuration: 3600
+        AssumeRolePolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Principal:
+                AWS:
+                  Fn::Sub: arn:${AWS::Partition}:iam::${AWS::AccountId}:root
+              Action: sts:AssumeRole
+        Policies:
+          - PolicyName: dlq-redrive-policy
+            PolicyDocument:
+              Version: '2012-10-17'
+              Statement:
+                - Effect: Allow
+                  Action:
+                    - sqs:StartMessageMoveTask
+                    - sqs:ListMessageMoveTasks
+                    - sqs:CancelMessageMoveTask
+                    - sqs:ReceiveMessage
+                    - sqs:DeleteMessage
+                    - sqs:GetQueueAttributes
+                  Resource:
+                    Fn::GetAtt: [UsersCreatedDeadLetterQueue, Arn]
+                - Effect: Allow
+                  Action:
+                    - sqs:SendMessage
+                    - sqs:GetQueueAttributes
+                  Resource:
+                    Fn::GetAtt: [UsersCreatedQueue, Arn]
+
     UsersCreatedDeadLetterQueue:
       Type: AWS::SQS::Queue
       Properties:
@@ -389,7 +425,8 @@ resources:
               Condition:
                 ArnNotEquals:
                   aws:PrincipalArn:
-                    Fn::Sub: arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${self:service}-${sls:stage}-create-user
+                    - Fn::Sub: arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${self:service}-${sls:stage}-create-user
+                    - Fn::Sub: arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${self:service}-${sls:stage}-dlq-redrive
             - Sid: OnlySendEmailsCanConsume
               Effect: Deny
               Principal: '*'
