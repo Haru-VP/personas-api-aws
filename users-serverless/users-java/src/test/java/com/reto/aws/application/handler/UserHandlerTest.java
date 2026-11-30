@@ -66,7 +66,7 @@ class UserHandlerTest {
 
     @Test
     void getUserById_whenDomainThrows_propagatesException() {
-        when(userServicePort.getUserById("999")).thenThrow(new UserNotFoundException("999"));
+        when(userServicePort.getUserById("999")).thenThrow(new UserNotFoundException());
 
         assertThrows(UserNotFoundException.class, () -> userHandler.getUserById("999"));
     }

@@ -35,12 +35,12 @@ class ApiExceptionHandlerTest {
 
     @Test
     void toResponse_whenUserNotFound_returns404() {
-        assertEquals(404, handler.toResponse(new UserNotFoundException("9"), logger).getStatusCode());
+        assertEquals(404, handler.toResponse(new UserNotFoundException(), logger).getStatusCode());
     }
 
     @Test
     void toResponse_whenUserAlreadyExists_returns409() {
-        assertEquals(409, handler.toResponse(new UserAlreadyExistsException("ana@mail.com"), logger).getStatusCode());
+        assertEquals(409, handler.toResponse(new UserAlreadyExistsException(), logger).getStatusCode());
     }
 
     @Test

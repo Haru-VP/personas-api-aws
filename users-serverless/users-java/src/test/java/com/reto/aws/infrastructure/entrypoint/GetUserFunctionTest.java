@@ -41,15 +41,15 @@ class GetUserFunctionTest {
 
     @Test
     void handleRequest_whenUserExists_returns200WithUser() {
-        APIGatewayV2HTTPResponse response = function.handleRequest(eventWithId("1"), context);
+        APIGatewayV2HTTPResponse response = function.handleRequest(eventWithId(InMemoryUserAdapter.ANA_ID), context);
 
         assertEquals(200, response.getStatusCode());
-        assertEquals("{\"id\":\"1\",\"name\":\"Ana Gómez\",\"email\":\"ana.gomez@mail.com\"}", response.getBody());
+        assertEquals("{\"id\":\"" + InMemoryUserAdapter.ANA_ID + "\",\"name\":\"Ana Gómez\",\"email\":\"ana.gomez@mail.com\"}", response.getBody());
     }
 
     @Test
     void handleRequest_whenUserDoesNotExist_returns404() {
-        assertEquals(404, function.handleRequest(eventWithId("999"), context).getStatusCode());
+        assertEquals(404, function.handleRequest(eventWithId("9a9a9a9a-9a9a-4a9a-9a9a-9a9a9a9a9a9a"), context).getStatusCode());
     }
 
     @Test
@@ -64,7 +64,7 @@ class GetUserFunctionTest {
         UserHandler failingHandler = mock(UserHandler.class);
         when(failingHandler.getUserById(anyString())).thenThrow(new IllegalStateException("failure"));
 
-        assertEquals(500, functionWith(failingHandler).handleRequest(eventWithId("1"), context).getStatusCode());
+        assertEquals(500, functionWith(failingHandler).handleRequest(eventWithId(InMemoryUserAdapter.ANA_ID), context).getStatusCode());
     }
 
     private static GetUserFunction functionWith(UserHandler userHandler) {

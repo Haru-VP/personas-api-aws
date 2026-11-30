@@ -1,7 +1,7 @@
 package com.reto.aws.domain.exception;
 
 public class UserNotFoundException extends RuntimeException {
-    public UserNotFoundException(String id) {
-        super("No existe un usuario con id " + id);
+    public UserNotFoundException() {
+        super("El usuario no existe");
     }
 }

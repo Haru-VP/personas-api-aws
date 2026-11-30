@@ -10,10 +10,12 @@ import java.util.concurrent.ConcurrentHashMap;
 
 public class InMemoryUserAdapter implements IUserPersistencePort {
 
+    public static final String ANA_ID = "0b6f5d0e-3c1a-4f2e-8d7c-6b5a4e3d2c1b";
+
     private static final List<User> SEED_USERS = List.of(
-            new User("1", "Ana Gómez", "ana.gomez@mail.com"),
-            new User("2", "Carlos Ruiz", "carlos.ruiz@mail.com"),
-            new User("3", "Laura Díaz", "laura.diaz@mail.com")
+            new User(ANA_ID, "Ana Gómez", "ana.gomez@mail.com"),
+            new User("1c7e6f5d-4b3a-4e2d-9c8b-7a6f5e4d3c2b", "Carlos Ruiz", "carlos.ruiz@mail.com"),
+            new User("2d8f7e6a-5c4b-4f3e-8d9c-8b7a6f5e4d3c", "Laura Díaz", "laura.diaz@mail.com")
     );
 
     private final Map<String, User> users = new ConcurrentHashMap<>();
