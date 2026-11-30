@@ -19,7 +19,7 @@ public abstract class ApiGatewayFunction implements RequestHandler<APIGatewayV2H
         try {
             return process(event);
         } catch (RuntimeException exception) {
-            return exceptionHandler.toResponse(exception, context.getLogger());
+            return exceptionHandler.toResponse(exception, event.getRawPath(), context.getLogger());
         }
     }
 

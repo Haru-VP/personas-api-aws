@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import org.mapstruct.factory.Mappers;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -23,6 +24,7 @@ import static org.mockito.Mockito.when;
 class CreateUserFunctionTest {
 
     private static final String USERS_RAW_PATH = "/users";
+    private static final String PROBLEM_JSON = "application/problem+json; charset=utf-8";
 
     private final InMemoryUserEventPublisher eventPublisher = new InMemoryUserEventPublisher();
     private final CreateUserFunction function = new CreateUserFunction(
@@ -63,11 +65,15 @@ class CreateUserFunctionTest {
     }
 
     @Test
-    void handleRequest_whenEmailIsInvalid_returns400() {
+    void handleRequest_whenEmailIsInvalid_returns400ProblemWithTheDomainMessage() {
         APIGatewayV2HTTPResponse response = function.handleRequest(
                 eventWithBody("{\"name\":\"Pedro\",\"email\":\"not-an-email\"}"), context);
 
         assertEquals(400, response.getStatusCode());
+        assertEquals(PROBLEM_JSON, response.getHeaders().get("Content-Type"));
+        assertEquals("{\"type\":\"about:blank\",\"title\":\"Solicitud inválida\",\"status\":400,"
+                + "\"detail\":\"El email no es válido\",\"instance\":\"/users\"}", response.getBody());
+        assertFalse(response.getHeaders().containsKey("Location"));
     }
 
     @Test
@@ -76,6 +82,8 @@ class CreateUserFunctionTest {
                 eventWithBody("{\"name\":\"Another Ana\",\"email\":\"ANA.GOMEZ@mail.com\"}"), context);
 
         assertEquals(409, response.getStatusCode());
+        assertTrue(response.getBody().contains("\"detail\":\"El email ya está registrado\""));
+        assertFalse(response.getBody().contains("ana.gomez"));
         assertTrue(eventPublisher.publishedUsers().isEmpty());
     }
 

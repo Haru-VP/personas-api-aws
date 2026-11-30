@@ -11,6 +11,8 @@ import software.amazon.awssdk.services.sqs.model.SendMessageRequest;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.UUID;
+import java.util.function.Supplier;
 
 public class SqsUserEventPublisher implements IUserEventPublisherPort {
 
@@ -22,12 +24,15 @@ public class SqsUserEventPublisher implements IUserEventPublisherPort {
     private final String queueUrl;
     private final ObjectMapper objectMapper;
     private final Clock clock;
+    private final Supplier<UUID> eventIdGenerator;
 
-    public SqsUserEventPublisher(SqsClient sqsClient, String queueUrl, ObjectMapper objectMapper, Clock clock) {
+    public SqsUserEventPublisher(SqsClient sqsClient, String queueUrl, ObjectMapper objectMapper, Clock clock,
+                                 Supplier<UUID> eventIdGenerator) {
         this.sqsClient = sqsClient;
         this.queueUrl = queueUrl;
         this.objectMapper = objectMapper;
         this.clock = clock;
+        this.eventIdGenerator = eventIdGenerator;
     }
 
     @Override
@@ -45,6 +50,7 @@ public class SqsUserEventPublisher implements IUserEventPublisherPort {
 
     private String toMessageBody(User user) throws JsonProcessingException {
         return objectMapper.writeValueAsString(new UserCreatedEvent(
+                eventIdGenerator.get().toString(),
                 USER_CREATED_EVENT_TYPE,
                 USER_CREATED_EVENT_VERSION,
                 user.getId(),

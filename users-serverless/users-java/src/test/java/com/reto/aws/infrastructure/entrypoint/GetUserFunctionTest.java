@@ -48,8 +48,12 @@ class GetUserFunctionTest {
     }
 
     @Test
-    void handleRequest_whenUserDoesNotExist_returns404() {
-        assertEquals(404, function.handleRequest(eventWithId("9a9a9a9a-9a9a-4a9a-9a9a-9a9a9a9a9a9a"), context).getStatusCode());
+    void handleRequest_whenUserDoesNotExist_returns404ProblemWithTheRequestPath() {
+        APIGatewayV2HTTPResponse response = function.handleRequest(eventWithId("9a9a9a9a-9a9a-4a9a-9a9a-9a9a9a9a9a9a"), context);
+
+        assertEquals(404, response.getStatusCode());
+        assertEquals("{\"type\":\"about:blank\",\"title\":\"Recurso no encontrado\",\"status\":404,"
+                + "\"detail\":\"El usuario no existe\",\"instance\":\"/users/9a9a9a9a-9a9a-4a9a-9a9a-9a9a9a9a9a9a\"}", response.getBody());
     }
 
     @Test
@@ -73,6 +77,6 @@ class GetUserFunctionTest {
     }
 
     private APIGatewayV2HTTPEvent eventWithId(String id) {
-        return APIGatewayV2HTTPEvent.builder().withPathParameters(Map.of("id", id)).build();
+        return APIGatewayV2HTTPEvent.builder().withRawPath("/users/" + id).withPathParameters(Map.of("id", id)).build();
     }
 }
