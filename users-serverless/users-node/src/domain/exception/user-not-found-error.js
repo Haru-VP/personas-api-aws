@@ -1,6 +1,6 @@
 export class UserNotFoundError extends Error {
-  constructor(id) {
-    super(`No existe un usuario con id ${id}`);
+  constructor() {
+    super('El usuario no existe');
     this.name = 'UserNotFoundError';
   }
 }

@@ -1,6 +1,6 @@
 export class UserAlreadyExistsError extends Error {
-  constructor(email) {
-    super(`Ya existe un usuario con email ${email}`);
+  constructor() {
+    super('El email ya está registrado');
     this.name = 'UserAlreadyExistsError';
   }
 }

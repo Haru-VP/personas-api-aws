@@ -1,6 +1,6 @@
 export class UserPersistencePort {
-  async saveUser() {
-    throw new Error('saveUser is not implemented');
+  async updateExistingUser() {
+    throw new Error('updateExistingUser is not implemented');
   }
 
   async findById() {

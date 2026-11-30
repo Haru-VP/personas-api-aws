@@ -13,8 +13,8 @@ describe('ApiExceptionHandler', () => {
   const cases = [
     [new InvalidUserError('inválido'), 400],
     [new InvalidRequestError('sin body'), 400],
-    [new UserNotFoundError('9'), 404],
-    [new UserAlreadyExistsError('ana@mail.com'), 409],
+    [new UserNotFoundError(), 404],
+    [new UserAlreadyExistsError(), 409],
   ];
 
   for (const [error, expectedStatus] of cases) {

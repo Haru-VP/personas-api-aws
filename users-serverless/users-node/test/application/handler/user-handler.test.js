@@ -33,8 +33,8 @@ describe('UserHandler', () => {
   });
 
   it('propagates domain errors', async () => {
-    servicePort.deleteUser.mock.mockImplementation(async (id) => {
-      throw new UserNotFoundError(id);
+    servicePort.deleteUser.mock.mockImplementation(async () => {
+      throw new UserNotFoundError();
     });
 
     await assert.rejects(handler.deleteUser('999'), UserNotFoundError);

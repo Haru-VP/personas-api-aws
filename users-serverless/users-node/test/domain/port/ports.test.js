@@ -6,7 +6,7 @@ import { UserNotificationServicePort } from '../../../src/domain/serviceport/use
 import { UserServicePort } from '../../../src/domain/serviceport/user-service-port.js';
 
 describe('Domain ports', () => {
-  for (const method of ['saveUser', 'findById', 'existsByEmail', 'deleteById']) {
+  for (const method of ['updateExistingUser', 'findById', 'existsByEmail', 'deleteById']) {
     it(`UserPersistencePort.${method} requires an implementation`, async () => {
       await assert.rejects(new UserPersistencePort()[method](), /is not implemented/);
     });
