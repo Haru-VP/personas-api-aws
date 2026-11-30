@@ -5,6 +5,10 @@ frameworkVersion: '4'
 custom:
   usersTableName: users-${sls:stage}
   emailIndexName: email-index
+  usersCreatedQueueName: users-created-${sls:stage}
+  usersCreatedDlqName: users-created-dlq-${sls:stage}
+  notificationsTopicName: user-notifications-${sls:stage}
+  notificationEmail: ${ssm:/users-serverless/${sls:stage}/notification-email}
 
 provider:
   name: aws
@@ -32,6 +36,9 @@ functions:
     memorySize: 512
     snapStart: true
     role: GetUserRole
+    environment:
+      USERS_CREATED_QUEUE_URL:
+        Ref: UsersCreatedQueue
     handler: com.reto.aws.infrastructure.entrypoint.GetUserFunction::handleRequest
     package:
       artifact: users-java/target/users-java.jar
@@ -46,6 +53,9 @@ functions:
     memorySize: 512
     snapStart: true
     role: CreateUserRole
+    environment:
+      USERS_CREATED_QUEUE_URL:
+        Ref: UsersCreatedQueue
     handler: com.reto.aws.infrastructure.entrypoint.CreateUserFunction::handleRequest
     package:
       artifact: users-java/target/users-java.jar
@@ -203,6 +213,11 @@ resources:
                     - dynamodb:Query
                   Resource:
                     Fn::Sub: ${UsersTable.Arn}/index/${self:custom.emailIndexName}
+                - Effect: Allow
+                  Action:
+                    - sqs:SendMessage
+                  Resource:
+                    Fn::GetAtt: [UsersCreatedQueue, Arn]
 
     UpdateUserRole:
       Type: AWS::IAM::Role
@@ -266,3 +281,192 @@ resources:
                     - dynamodb:DeleteItem
                   Resource:
                     Fn::GetAtt: [UsersTable, Arn]
+
+    SendEmailsRole:
+      Type: AWS::IAM::Role
+      Properties:
+        RoleName: ${self:service}-${sls:stage}-send-emails
+        AssumeRolePolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Principal:
+                Service: lambda.amazonaws.com
+              Action: sts:AssumeRole
+        Policies:
+          - PolicyName: send-emails-policy
+            PolicyDocument:
+              Version: '2012-10-17'
+              Statement:
+                - Effect: Allow
+                  Action:
+                    - logs:CreateLogStream
+                    - logs:PutLogEvents
+                  Resource:
+                    Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${self:service}-${sls:stage}-sendEmails:*
+                - Effect: Allow
+                  Action:
+                    - sqs:ReceiveMessage
+                    - sqs:DeleteMessage
+                    - sqs:GetQueueAttributes
+                  Resource:
+                    Fn::GetAtt: [UsersCreatedQueue, Arn]
+                - Effect: Allow
+                  Action:
+                    - sns:Publish
+                  Resource:
+                    Ref: UserNotificationsTopic
+
+    UsersCreatedDeadLetterQueue:
+      Type: AWS::SQS::Queue
+      Properties:
+        QueueName: ${self:custom.usersCreatedDlqName}
+        MessageRetentionPeriod: 1209600
+        SqsManagedSseEnabled: true
+        RedriveAllowPolicy:
+          redrivePermission: byQueue
+          sourceQueueArns:
+            - Fn::Sub: arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:${self:custom.usersCreatedQueueName}
+        Tags:
+          - Key: project
+            Value: reto-aws
+          - Key: service
+            Value: users-serverless
+
+    UsersCreatedQueue:
+      Type: AWS::SQS::Queue
+      Properties:
+        QueueName: ${self:custom.usersCreatedQueueName}
+        VisibilityTimeout: 70
+        MessageRetentionPeriod: 345600
+        SqsManagedSseEnabled: true
+        RedrivePolicy:
+          deadLetterTargetArn:
+            Fn::GetAtt: [UsersCreatedDeadLetterQueue, Arn]
+          maxReceiveCount: 3
+        Tags:
+          - Key: project
+            Value: reto-aws
+          - Key: service
+            Value: users-serverless
+
+    UsersCreatedQueuePolicy:
+      Type: AWS::SQS::QueuePolicy
+      Properties:
+        Queues:
+          - Ref: UsersCreatedQueue
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+            - Sid: OnlyCreateUserCanSend
+              Effect: Deny
+              Principal: '*'
+              Action:
+                - sqs:SendMessage
+              Resource:
+                Fn::GetAtt: [UsersCreatedQueue, Arn]
+              Condition:
+                ArnNotEquals:
+                  aws:PrincipalArn:
+                    Fn::Sub: arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${self:service}-${sls:stage}-create-user
+            - Sid: OnlySendEmailsCanConsume
+              Effect: Deny
+              Principal: '*'
+              Action:
+                - sqs:ReceiveMessage
+                - sqs:DeleteMessage
+                - sqs:ChangeMessageVisibility
+                - sqs:PurgeQueue
+              Resource:
+                Fn::GetAtt: [UsersCreatedQueue, Arn]
+              Condition:
+                ArnNotEquals:
+                  aws:PrincipalArn:
+                    Fn::Sub: arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${self:service}-${sls:stage}-send-emails
+            - Sid: DenyInsecureTransport
+              Effect: Deny
+              Principal: '*'
+              Action: sqs:*
+              Resource:
+                Fn::GetAtt: [UsersCreatedQueue, Arn]
+              Condition:
+                Bool:
+                  aws:SecureTransport: 'false'
+
+    UsersCreatedDeadLetterQueuePolicy:
+      Type: AWS::SQS::QueuePolicy
+      Properties:
+        Queues:
+          - Ref: UsersCreatedDeadLetterQueue
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+            - Sid: OnlyRedriveFromUsersCreatedQueue
+              Effect: Deny
+              Principal: '*'
+              Action:
+                - sqs:SendMessage
+              Resource:
+                Fn::GetAtt: [UsersCreatedDeadLetterQueue, Arn]
+              Condition:
+                ArnNotEquals:
+                  aws:SourceArn:
+                    Fn::GetAtt: [UsersCreatedQueue, Arn]
+            - Sid: DenyInsecureTransport
+              Effect: Deny
+              Principal: '*'
+              Action: sqs:*
+              Resource:
+                Fn::GetAtt: [UsersCreatedDeadLetterQueue, Arn]
+              Condition:
+                Bool:
+                  aws:SecureTransport: 'false'
+
+    UserNotificationsTopic:
+      Type: AWS::SNS::Topic
+      Properties:
+        TopicName: ${self:custom.notificationsTopicName}
+        DisplayName: Reto AWS
+        Tags:
+          - Key: project
+            Value: reto-aws
+          - Key: service
+            Value: users-serverless
+
+    UserNotificationsEmailSubscription:
+      Type: AWS::SNS::Subscription
+      Properties:
+        TopicArn:
+          Ref: UserNotificationsTopic
+        Protocol: email
+        Endpoint: ${self:custom.notificationEmail}
+
+    UserNotificationsTopicPolicy:
+      Type: AWS::SNS::TopicPolicy
+      Properties:
+        Topics:
+          - Ref: UserNotificationsTopic
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+            - Sid: OnlySendEmailsCanPublish
+              Effect: Deny
+              Principal: '*'
+              Action:
+                - sns:Publish
+              Resource:
+                Ref: UserNotificationsTopic
+              Condition:
+                ArnNotEquals:
+                  aws:PrincipalArn:
+                    Fn::Sub: arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${self:service}-${sls:stage}-send-emails
+            - Sid: DenyInsecureTransport
+              Effect: Deny
+              Principal: '*'
+              Action:
+                - sns:Publish
+              Resource:
+                Ref: UserNotificationsTopic
+              Condition:
+                Bool:
+                  aws:SecureTransport: 'false'
