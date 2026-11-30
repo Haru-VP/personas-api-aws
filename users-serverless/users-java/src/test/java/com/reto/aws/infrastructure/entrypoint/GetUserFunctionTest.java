@@ -8,6 +8,7 @@ import com.reto.aws.application.handler.UserHandler;
 import com.reto.aws.application.mapper.IUserDtoMapper;
 import com.reto.aws.domain.usecase.UserUseCase;
 import com.reto.aws.infrastructure.configuration.BeanConfiguration;
+import com.reto.aws.infrastructure.messaging.adapter.InMemoryUserEventPublisher;
 import com.reto.aws.infrastructure.persistence.adapter.InMemoryUserAdapter;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -24,7 +25,7 @@ import static org.mockito.Mockito.when;
 class GetUserFunctionTest {
 
     private final GetUserFunction function = functionWith(
-            new UserHandler(new UserUseCase(new InMemoryUserAdapter()), Mappers.getMapper(IUserDtoMapper.class)));
+            new UserHandler(new UserUseCase(new InMemoryUserAdapter(), new InMemoryUserEventPublisher()), Mappers.getMapper(IUserDtoMapper.class)));
     private final Context context = mock(Context.class);
     private final LambdaLogger logger = mock(LambdaLogger.class);
 

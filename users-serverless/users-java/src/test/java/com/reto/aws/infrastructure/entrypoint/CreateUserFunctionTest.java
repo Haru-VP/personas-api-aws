@@ -8,6 +8,7 @@ import com.reto.aws.application.handler.UserHandler;
 import com.reto.aws.application.mapper.IUserDtoMapper;
 import com.reto.aws.domain.usecase.UserUseCase;
 import com.reto.aws.infrastructure.configuration.BeanConfiguration;
+import com.reto.aws.infrastructure.messaging.adapter.InMemoryUserEventPublisher;
 import com.reto.aws.infrastructure.persistence.adapter.InMemoryUserAdapter;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -23,8 +24,11 @@ class CreateUserFunctionTest {
 
     private static final String USERS_RAW_PATH = "/users";
 
+    private final InMemoryUserEventPublisher eventPublisher = new InMemoryUserEventPublisher();
     private final CreateUserFunction function = new CreateUserFunction(
-            new UserHandler(new UserUseCase(new InMemoryUserAdapter()), Mappers.getMapper(IUserDtoMapper.class)),
+            new UserHandler(
+                    new UserUseCase(new InMemoryUserAdapter(), eventPublisher),
+                    Mappers.getMapper(IUserDtoMapper.class)),
             BeanConfiguration.requestReader(),
             BeanConfiguration.responseFactory(),
             BeanConfiguration.exceptionHandler());
@@ -49,6 +53,8 @@ class CreateUserFunctionTest {
         assertEquals(201, response.getStatusCode());
         assertTrue(response.getHeaders().get("Location").startsWith(USERS_RAW_PATH + "/"));
         assertTrue(response.getBody().contains("\"email\":\"pedro.create@mail.com\""));
+        assertEquals(1, eventPublisher.publishedUsers().size());
+        assertEquals("pedro.create@mail.com", eventPublisher.publishedUsers().getFirst().getEmail());
     }
 
     @Test
@@ -70,6 +76,7 @@ class CreateUserFunctionTest {
                 eventWithBody("{\"name\":\"Another Ana\",\"email\":\"ANA.GOMEZ@mail.com\"}"), context);
 
         assertEquals(409, response.getStatusCode());
+        assertTrue(eventPublisher.publishedUsers().isEmpty());
     }
 
     private APIGatewayV2HTTPEvent eventWithBody(String body) {

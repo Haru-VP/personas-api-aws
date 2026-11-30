@@ -86,6 +86,20 @@
 		</dependency>
 		<dependency>
 			<groupId>software.amazon.awssdk</groupId>
+			<artifactId>sqs</artifactId>
+			<exclusions>
+				<exclusion>
+					<groupId>software.amazon.awssdk</groupId>
+					<artifactId>apache-client</artifactId>
+				</exclusion>
+				<exclusion>
+					<groupId>software.amazon.awssdk</groupId>
+					<artifactId>netty-nio-client</artifactId>
+				</exclusion>
+			</exclusions>
+		</dependency>
+		<dependency>
+			<groupId>software.amazon.awssdk</groupId>
 			<artifactId>url-connection-client</artifactId>
 		</dependency>
 		<dependency>
@@ -139,6 +153,7 @@
 					<environmentVariables>
 						<USERS_TABLE>users-test</USERS_TABLE>
 						<USERS_EMAIL_INDEX>email-index</USERS_EMAIL_INDEX>
+						<USERS_CREATED_QUEUE_URL>https://sqs.us-east-2.amazonaws.com/000000000000/users-created-test</USERS_CREATED_QUEUE_URL>
 					</environmentVariables>
 					<systemPropertyVariables>
 						<aws.region>us-east-2</aws.region>
