@@ -9,6 +9,9 @@ custom:
   usersCreatedDlqName: users-created-dlq-${sls:stage}
   notificationsTopicName: user-notifications-${sls:stage}
   notificationEmail: ${ssm:/users-serverless/${sls:stage}/notification-email}
+  alarmsTopicName: ${self:service}-alarms-${sls:stage}
+  cognitoUserPoolId: ${ssm:/users-serverless/${sls:stage}/cognito-user-pool-id}
+  cognitoClientId: ${ssm:/users-serverless/${sls:stage}/cognito-client-id}
 
 provider:
   name: aws
@@ -17,6 +20,18 @@ provider:
   architecture: arm64
   timeout: 10
   logRetentionInDays: 7
+  logs:
+    httpApi: true
+    lambda:
+      logFormat: JSON
+  httpApi:
+    authorizers:
+      cognitoAuthorizer:
+        type: jwt
+        identitySource: $request.header.Authorization
+        issuerUrl: https://cognito-idp.${aws:region}.amazonaws.com/${self:custom.cognitoUserPoolId}
+        audience:
+          - ${self:custom.cognitoClientId}
   environment:
     USERS_TABLE: ${self:custom.usersTableName}
     USERS_EMAIL_INDEX: ${self:custom.emailIndexName}
@@ -46,6 +61,8 @@ functions:
       - httpApi:
           method: GET
           path: /users/{id}
+          authorizer:
+            name: cognitoAuthorizer
 
   createUser:
     description: Creates a user in DynamoDB validating a unique email
@@ -63,6 +80,8 @@ functions:
       - httpApi:
           method: POST
           path: /users
+          authorizer:
+            name: cognitoAuthorizer
 
   updateUser:
     description: Updates a user in DynamoDB validating a unique email
@@ -78,6 +97,8 @@ functions:
       - httpApi:
           method: PUT
           path: /users/{id}
+          authorizer:
+            name: cognitoAuthorizer
 
   deleteUser:
     description: Deletes a user by id from DynamoDB
@@ -93,6 +114,8 @@ functions:
       - httpApi:
           method: DELETE
           path: /users/{id}
+          authorizer:
+            name: cognitoAuthorizer
 
   sendEmails:
     description: Emails a notification for every user created event in the queue
@@ -168,6 +191,15 @@ resources:
                       - Fn::Sub: arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${self:service}-${sls:stage}-create-user
                       - Fn::Sub: arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${self:service}-${sls:stage}-update-user
                       - Fn::Sub: arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${self:service}-${sls:stage}-delete-user
+              - Sid: DenyCopyingDataOutOfTheTable
+                Effect: Deny
+                Principal: '*'
+                Action:
+                  - dynamodb:CreateBackup
+                  - dynamodb:ExportTableToPointInTime
+                  - dynamodb:RestoreTableToPointInTime
+                Resource:
+                  Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${self:custom.usersTableName}
         Tags:
           - Key: project
             Value: reto-aws
@@ -352,6 +384,9 @@ resources:
                 AWS:
                   Fn::Sub: arn:${AWS::Partition}:iam::${AWS::AccountId}:root
               Action: sts:AssumeRole
+              Condition:
+                Bool:
+                  aws:MultiFactorAuthPresent: 'true'
         Policies:
           - PolicyName: dlq-redrive-policy
             PolicyDocument:
@@ -470,6 +505,20 @@ resources:
                 ArnNotEquals:
                   aws:SourceArn:
                     Fn::GetAtt: [UsersCreatedQueue, Arn]
+            - Sid: OnlyRedriveRoleCanConsume
+              Effect: Deny
+              Principal: '*'
+              Action:
+                - sqs:ReceiveMessage
+                - sqs:DeleteMessage
+                - sqs:ChangeMessageVisibility
+                - sqs:PurgeQueue
+              Resource:
+                Fn::GetAtt: [UsersCreatedDeadLetterQueue, Arn]
+              Condition:
+                ArnNotEquals:
+                  aws:PrincipalArn:
+                    Fn::Sub: arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${self:service}-${sls:stage}-dlq-redrive
             - Sid: DenyInsecureTransport
               Effect: Deny
               Principal: '*'
@@ -485,6 +534,7 @@ resources:
       Properties:
         TopicName: ${self:custom.notificationsTopicName}
         DisplayName: Reto AWS
+        KmsMasterKeyId: alias/aws/sns
         Tags:
           - Key: project
             Value: reto-aws
@@ -528,3 +578,82 @@ resources:
               Condition:
                 Bool:
                   aws:SecureTransport: 'false'
+
+    AlarmsTopic:
+      Type: AWS::SNS::Topic
+      Properties:
+        TopicName: ${self:custom.alarmsTopicName}
+        DisplayName: Reto AWS Alarmas
+        Tags:
+          - Key: project
+            Value: reto-aws
+          - Key: service
+            Value: users-serverless
+
+    AlarmsEmailSubscription:
+      Type: AWS::SNS::Subscription
+      Properties:
+        TopicArn:
+          Ref: AlarmsTopic
+        Protocol: email
+        Endpoint: ${self:custom.notificationEmail}
+
+    AlarmsTopicPolicy:
+      Type: AWS::SNS::TopicPolicy
+      Properties:
+        Topics:
+          - Ref: AlarmsTopic
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+            - Sid: AllowCloudWatchAlarmsOfThisAccount
+              Effect: Allow
+              Principal:
+                Service: cloudwatch.amazonaws.com
+              Action: sns:Publish
+              Resource:
+                Ref: AlarmsTopic
+              Condition:
+                StringEquals:
+                  aws:SourceAccount:
+                    Ref: AWS::AccountId
+                ArnLike:
+                  aws:SourceArn:
+                    Fn::Sub: arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:*
+            - Sid: DenyInsecureTransport
+              Effect: Deny
+              Principal: '*'
+              Action: sns:Publish
+              Resource:
+                Ref: AlarmsTopic
+              Condition:
+                Bool:
+                  aws:SecureTransport: 'false'
+
+    UsersCreatedDeadLetterQueueAlarm:
+      Type: AWS::CloudWatch::Alarm
+      Properties:
+        AlarmName: ${self:service}-${sls:stage}-users-created-dlq-not-empty
+        AlarmDescription: Hay eventos de usuario creado que fallaron 3 veces y quedaron en la DLQ
+        Namespace: AWS/SQS
+        MetricName: ApproximateNumberOfMessagesVisible
+        Dimensions:
+          - Name: QueueName
+            Value: ${self:custom.usersCreatedDlqName}
+        Statistic: Maximum
+        Period: 60
+        EvaluationPeriods: 1
+        Threshold: 0
+        ComparisonOperator: GreaterThanThreshold
+        TreatMissingData: notBreaching
+        AlarmActions:
+          - Ref: AlarmsTopic
+        OKActions:
+          - Ref: AlarmsTopic
+
+  extensions:
+    HttpApiStage:
+      Properties:
+        DefaultRouteSettings:
+          ThrottlingBurstLimit: 20
+          ThrottlingRateLimit: 10
