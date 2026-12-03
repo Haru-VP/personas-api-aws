@@ -96,6 +96,59 @@ serverless deploy --stage <stage>
 
 After the first deploy, confirm the two SNS email subscriptions (notifications and alarms) from the inbox.
 
+## Deploy with plain CloudFormation
+
+The same infrastructure is also defined without Serverless Framework in [`cloudformation/`](cloudformation):
+
+| File | Purpose |
+|---|---|
+| `artifacts-bucket.yml` | Private, encrypted, TLS-only S3 bucket that stores the packaged Lambda code (stack `users-api-artifacts`, deployed once) |
+| `cloudformation.yml` | Table, queues, topics, roles, Lambdas, SnapStart versions and aliases, HTTP API with the Cognito JWT authorizer, SQS event source mapping and the DLQ alarm (stack `users-api-<stage>`) |
+
+Prerequisites: AWS CLI and, optionally, [`cfn-lint`](https://github.com/aws-cloudformation/cfn-lint). The stack reads the same SSM parameters as the `dev` stage by default.
+
+1. Create the artifacts bucket (once):
+
+```powershell
+aws cloudformation deploy --stack-name users-api-artifacts --template-file cloudformation/artifacts-bucket.yml
+```
+
+2. Build and test the Java code:
+
+```powershell
+cd users-java
+.\mvnw.cmd -B clean verify
+cd ..
+```
+
+3. Prepare the Node code (only `package.json` and `src`):
+
+```powershell
+Remove-Item -Recurse -Force build\users-node -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force build\users-node | Out-Null
+Copy-Item users-node\package.json build\users-node
+Copy-Item -Recurse users-node\src build\users-node
+```
+
+4. Compute the deploy parameters and read the bucket name:
+
+```powershell
+$jar = (Resolve-Path users-java\target\users-java.jar).Path
+$javaCodeSha256 = [Convert]::ToBase64String([Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes($jar)))
+$deploymentId = Get-Date -Format yyyyMMddHHmmss
+$bucket = aws cloudformation describe-stacks --stack-name users-api-artifacts --query "Stacks[0].Outputs[?OutputKey=='ArtifactsBucketName'].OutputValue" --output text
+```
+
+5. Lint, package and deploy:
+
+```powershell
+cfn-lint cloudformation/cloudformation.yml
+aws cloudformation package --template-file cloudformation/cloudformation.yml --s3-bucket $bucket --s3-prefix users-api-cfn --output-template-file build/cloudformation.packaged.yml
+aws cloudformation deploy --stack-name users-api-cfn --template-file build/cloudformation.packaged.yml --s3-bucket $bucket --s3-prefix users-api-cfn --capabilities CAPABILITY_NAMED_IAM --parameter-overrides "Stage=cfn" "JavaCodeSha256=$javaCodeSha256" "DeploymentId=$deploymentId" --tags project=reto-aws stage=cfn
+```
+
+Add `--no-execute-changeset` to review the change set in the console before applying it. A new `DeploymentId` on every deploy publishes new SnapStart versions, so the `snapstart` alias always runs the current code and configuration. Confirm the two SNS email subscriptions after the first deploy.
+
 ## Operations
 
 | Task | How |
@@ -109,10 +162,3 @@ After the first deploy, confirm the two SNS email subscriptions (notifications a
 aws sts assume-role --role-arn arn:aws:iam::<account-id>:role/users-serverless-<stage>-dlq-redrive --role-session-name redrive
 aws sqs start-message-move-task --source-arn arn:aws:sqs:<region>:<account-id>:users-created-dlq-<stage>
 ```
-
-## Known limitations
-
-- DynamoDB write and SQS publish are not atomic (outbox pattern pending).
-- SQS delivers at least once, so a notification can be duplicated; `eventId` is included to make the consumer idempotent later.
-- Any authenticated user can read or change any user (no ownership check).
-- The email uniqueness check is not transactional under concurrent requests.
