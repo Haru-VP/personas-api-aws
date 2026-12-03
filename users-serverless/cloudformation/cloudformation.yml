@@ -1,0 +1,887 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Users API (HU7, HU8 and HU9) written in plain CloudFormation without Serverless Framework
+
+Metadata:
+  cfn-lint:
+    config:
+      ignore_checks:
+        - W3002
+
+Parameters:
+  ServiceName:
+    Type: String
+    Default: users-api
+    AllowedPattern: '^[a-z][a-z0-9-]{2,20}$'
+    Description: Prefix for roles, functions and alarms
+  Stage:
+    Type: String
+    Default: cfn
+    AllowedPattern: '^[a-z][a-z0-9]{1,9}$'
+    Description: Environment name appended to every resource name
+  NotificationEmail:
+    Type: AWS::SSM::Parameter::Value<String>
+    Default: /users-serverless/dev/notification-email
+    Description: SSM parameter with the email that receives user notifications and alarms
+  CognitoUserPoolId:
+    Type: AWS::SSM::Parameter::Value<String>
+    Default: /users-serverless/dev/cognito-user-pool-id
+    Description: SSM parameter with the Cognito user pool that issues the JWT
+  CognitoClientId:
+    Type: AWS::SSM::Parameter::Value<String>
+    Default: /users-serverless/dev/cognito-client-id
+    Description: SSM parameter with the Cognito app client accepted as audience
+  JavaCodeSha256:
+    Type: String
+    AllowedPattern: '^[A-Za-z0-9+/]{43}=$'
+    Description: Base64 SHA-256 of users-java.jar, checked by Lambda when a version is published
+  DeploymentId:
+    Type: String
+    AllowedPattern: '^[0-9]{14}$'
+    Description: Deployment timestamp (yyyyMMddHHmmss); a new value publishes new SnapStart versions with the current code and configuration
+
+Resources:
+  UsersTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub users-${Stage}
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: id
+          AttributeType: S
+        - AttributeName: email
+          AttributeType: S
+      KeySchema:
+        - AttributeName: id
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: email-index
+          KeySchema:
+            - AttributeName: email
+              KeyType: HASH
+          Projection:
+            ProjectionType: KEYS_ONLY
+      ResourcePolicy:
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+            - Sid: DenyDataAccessExceptUserLambdas
+              Effect: Deny
+              Principal: '*'
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:BatchGetItem
+                - dynamodb:Query
+                - dynamodb:Scan
+                - dynamodb:PutItem
+                - dynamodb:UpdateItem
+                - dynamodb:DeleteItem
+                - dynamodb:BatchWriteItem
+                - dynamodb:ConditionCheckItem
+                - dynamodb:PartiQLSelect
+                - dynamodb:PartiQLInsert
+                - dynamodb:PartiQLUpdate
+                - dynamodb:PartiQLDelete
+              Resource:
+                - !Sub arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/users-${Stage}
+                - !Sub arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/users-${Stage}/index/*
+              Condition:
+                ArnNotEquals:
+                  aws:PrincipalArn:
+                    - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${ServiceName}-${Stage}-get-user
+                    - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${ServiceName}-${Stage}-create-user
+                    - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${ServiceName}-${Stage}-update-user
+                    - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${ServiceName}-${Stage}-delete-user
+            - Sid: DenyCopyingDataOutOfTheTable
+              Effect: Deny
+              Principal: '*'
+              Action:
+                - dynamodb:CreateBackup
+                - dynamodb:ExportTableToPointInTime
+                - dynamodb:RestoreTableToPointInTime
+              Resource: !Sub arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/users-${Stage}
+      Tags:
+        - Key: project
+          Value: reto-aws
+        - Key: service
+          Value: !Ref ServiceName
+
+  UsersCreatedDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub users-created-dlq-${Stage}
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+      RedriveAllowPolicy:
+        redrivePermission: byQueue
+        sourceQueueArns:
+          - !Sub arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:users-created-${Stage}
+      Tags:
+        - Key: project
+          Value: reto-aws
+        - Key: service
+          Value: !Ref ServiceName
+
+  UsersCreatedQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub users-created-${Stage}
+      VisibilityTimeout: 70
+      MessageRetentionPeriod: 345600
+      SqsManagedSseEnabled: true
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt UsersCreatedDeadLetterQueue.Arn
+        maxReceiveCount: 3
+      Tags:
+        - Key: project
+          Value: reto-aws
+        - Key: service
+          Value: !Ref ServiceName
+
+  UsersCreatedQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref UsersCreatedQueue
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: OnlyCreateUserCanSend
+            Effect: Deny
+            Principal: '*'
+            Action:
+              - sqs:SendMessage
+            Resource: !GetAtt UsersCreatedQueue.Arn
+            Condition:
+              ArnNotEquals:
+                aws:PrincipalArn:
+                  - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${ServiceName}-${Stage}-create-user
+                  - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${ServiceName}-${Stage}-dlq-redrive
+          - Sid: OnlySendEmailsCanConsume
+            Effect: Deny
+            Principal: '*'
+            Action:
+              - sqs:ReceiveMessage
+              - sqs:DeleteMessage
+              - sqs:ChangeMessageVisibility
+              - sqs:PurgeQueue
+            Resource: !GetAtt UsersCreatedQueue.Arn
+            Condition:
+              ArnNotEquals:
+                aws:PrincipalArn: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${ServiceName}-${Stage}-send-emails
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: sqs:*
+            Resource: !GetAtt UsersCreatedQueue.Arn
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+
+  UsersCreatedDeadLetterQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref UsersCreatedDeadLetterQueue
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: OnlyRedriveFromUsersCreatedQueue
+            Effect: Deny
+            Principal: '*'
+            Action:
+              - sqs:SendMessage
+            Resource: !GetAtt UsersCreatedDeadLetterQueue.Arn
+            Condition:
+              ArnNotEquals:
+                aws:SourceArn: !GetAtt UsersCreatedQueue.Arn
+          - Sid: OnlyRedriveRoleCanConsume
+            Effect: Deny
+            Principal: '*'
+            Action:
+              - sqs:ReceiveMessage
+              - sqs:DeleteMessage
+              - sqs:ChangeMessageVisibility
+              - sqs:PurgeQueue
+            Resource: !GetAtt UsersCreatedDeadLetterQueue.Arn
+            Condition:
+              ArnNotEquals:
+                aws:PrincipalArn: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${ServiceName}-${Stage}-dlq-redrive
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: sqs:*
+            Resource: !GetAtt UsersCreatedDeadLetterQueue.Arn
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+
+  UserNotificationsTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub user-notifications-${Stage}
+      DisplayName: Reto AWS
+      KmsMasterKeyId: alias/aws/sns
+      Tags:
+        - Key: project
+          Value: reto-aws
+        - Key: service
+          Value: !Ref ServiceName
+
+  UserNotificationsEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref UserNotificationsTopic
+      Protocol: email
+      Endpoint: !Ref NotificationEmail
+
+  UserNotificationsTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics:
+        - !Ref UserNotificationsTopic
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: OnlySendEmailsCanPublish
+            Effect: Deny
+            Principal: '*'
+            Action:
+              - sns:Publish
+            Resource: !Ref UserNotificationsTopic
+            Condition:
+              ArnNotEquals:
+                aws:PrincipalArn: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${ServiceName}-${Stage}-send-emails
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action:
+              - sns:Publish
+            Resource: !Ref UserNotificationsTopic
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+
+  AlarmsTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub ${ServiceName}-alarms-${Stage}
+      DisplayName: Reto AWS Alarmas
+      Tags:
+        - Key: project
+          Value: reto-aws
+        - Key: service
+          Value: !Ref ServiceName
+
+  AlarmsEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref AlarmsTopic
+      Protocol: email
+      Endpoint: !Ref NotificationEmail
+
+  AlarmsTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics:
+        - !Ref AlarmsTopic
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowCloudWatchAlarmsOfThisAccount
+            Effect: Allow
+            Principal:
+              Service: cloudwatch.amazonaws.com
+            Action: sns:Publish
+            Resource: !Ref AlarmsTopic
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnLike:
+                aws:SourceArn: !Sub arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:*
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: sns:Publish
+            Resource: !Ref AlarmsTopic
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+
+  UsersCreatedDeadLetterQueueAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${ServiceName}-${Stage}-users-created-dlq-not-empty
+      AlarmDescription: Hay eventos de usuario creado que fallaron 3 veces y quedaron en la DLQ
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt UsersCreatedDeadLetterQueue.QueueName
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlarmsTopic
+      OKActions:
+        - !Ref AlarmsTopic
+
+  GetUserLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${ServiceName}-${Stage}-getUser
+      RetentionInDays: 7
+
+  CreateUserLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${ServiceName}-${Stage}-createUser
+      RetentionInDays: 7
+
+  UpdateUserLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${ServiceName}-${Stage}-updateUser
+      RetentionInDays: 7
+
+  DeleteUserLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${ServiceName}-${Stage}-deleteUser
+      RetentionInDays: 7
+
+  SendEmailsLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${ServiceName}-${Stage}-sendEmails
+      RetentionInDays: 7
+
+  GetUserRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ${ServiceName}-${Stage}-get-user
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: get-user-policy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !GetAtt GetUserLogGroup.Arn
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                Resource: !GetAtt UsersTable.Arn
+
+  CreateUserRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ${ServiceName}-${Stage}-create-user
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: create-user-policy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !GetAtt CreateUserLogGroup.Arn
+              - Effect: Allow
+                Action:
+                  - dynamodb:PutItem
+                Resource: !GetAtt UsersTable.Arn
+              - Effect: Allow
+                Action:
+                  - dynamodb:Query
+                Resource: !Sub ${UsersTable.Arn}/index/email-index
+              - Effect: Allow
+                Action:
+                  - sqs:SendMessage
+                Resource: !GetAtt UsersCreatedQueue.Arn
+
+  UpdateUserRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ${ServiceName}-${Stage}-update-user
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: update-user-policy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !GetAtt UpdateUserLogGroup.Arn
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                Resource: !GetAtt UsersTable.Arn
+              - Effect: Allow
+                Action:
+                  - dynamodb:Query
+                Resource: !Sub ${UsersTable.Arn}/index/email-index
+
+  DeleteUserRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ${ServiceName}-${Stage}-delete-user
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: delete-user-policy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !GetAtt DeleteUserLogGroup.Arn
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:DeleteItem
+                Resource: !GetAtt UsersTable.Arn
+
+  SendEmailsRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ${ServiceName}-${Stage}-send-emails
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: send-emails-policy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !GetAtt SendEmailsLogGroup.Arn
+              - Effect: Allow
+                Action:
+                  - sqs:ReceiveMessage
+                  - sqs:DeleteMessage
+                  - sqs:GetQueueAttributes
+                Resource: !GetAtt UsersCreatedQueue.Arn
+              - Effect: Allow
+                Action:
+                  - sns:Publish
+                Resource: !Ref UserNotificationsTopic
+
+  DlqRedriveRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ${ServiceName}-${Stage}-dlq-redrive
+      Description: Operator role to redrive failed user created events from the DLQ
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:root
+            Action: sts:AssumeRole
+            Condition:
+              Bool:
+                aws:MultiFactorAuthPresent: 'true'
+      Policies:
+        - PolicyName: dlq-redrive-policy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - sqs:StartMessageMoveTask
+                  - sqs:ListMessageMoveTasks
+                  - sqs:CancelMessageMoveTask
+                  - sqs:ReceiveMessage
+                  - sqs:DeleteMessage
+                  - sqs:GetQueueAttributes
+                Resource: !GetAtt UsersCreatedDeadLetterQueue.Arn
+              - Effect: Allow
+                Action:
+                  - sqs:SendMessage
+                  - sqs:GetQueueAttributes
+                Resource: !GetAtt UsersCreatedQueue.Arn
+
+  GetUserFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub ${ServiceName}-${Stage}-getUser
+      Description: Gets a user by id from DynamoDB
+      Runtime: java21
+      Architectures:
+        - arm64
+      MemorySize: 512
+      Timeout: 10
+      Handler: com.reto.aws.infrastructure.entrypoint.GetUserFunction::handleRequest
+      Code: ../users-java/target/users-java.jar
+      Role: !GetAtt GetUserRole.Arn
+      SnapStart:
+        ApplyOn: PublishedVersions
+      LoggingConfig:
+        LogFormat: JSON
+        LogGroup: !Ref GetUserLogGroup
+      Environment:
+        Variables:
+          USERS_TABLE: !Ref UsersTable
+          USERS_EMAIL_INDEX: email-index
+          USERS_CREATED_QUEUE_URL: !Ref UsersCreatedQueue
+      Tags:
+        - Key: project
+          Value: reto-aws
+        - Key: service
+          Value: !Ref ServiceName
+
+  GetUserVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref GetUserFunction
+      CodeSha256: !Ref JavaCodeSha256
+      Description: !Sub Deployment ${DeploymentId}
+
+  GetUserSnapStartAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      Name: snapstart
+      FunctionName: !Ref GetUserFunction
+      FunctionVersion: !GetAtt GetUserVersion.Version
+
+  CreateUserFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub ${ServiceName}-${Stage}-createUser
+      Description: Creates a user in DynamoDB validating a unique email
+      Runtime: java21
+      Architectures:
+        - arm64
+      MemorySize: 512
+      Timeout: 10
+      Handler: com.reto.aws.infrastructure.entrypoint.CreateUserFunction::handleRequest
+      Code: ../users-java/target/users-java.jar
+      Role: !GetAtt CreateUserRole.Arn
+      SnapStart:
+        ApplyOn: PublishedVersions
+      LoggingConfig:
+        LogFormat: JSON
+        LogGroup: !Ref CreateUserLogGroup
+      Environment:
+        Variables:
+          USERS_TABLE: !Ref UsersTable
+          USERS_EMAIL_INDEX: email-index
+          USERS_CREATED_QUEUE_URL: !Ref UsersCreatedQueue
+      Tags:
+        - Key: project
+          Value: reto-aws
+        - Key: service
+          Value: !Ref ServiceName
+
+  CreateUserVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref CreateUserFunction
+      CodeSha256: !Ref JavaCodeSha256
+      Description: !Sub Deployment ${DeploymentId}
+
+  CreateUserSnapStartAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      Name: snapstart
+      FunctionName: !Ref CreateUserFunction
+      FunctionVersion: !GetAtt CreateUserVersion.Version
+
+  UpdateUserFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub ${ServiceName}-${Stage}-updateUser
+      Description: Updates a user in DynamoDB validating a unique email
+      Runtime: nodejs24.x
+      Architectures:
+        - arm64
+      MemorySize: 256
+      Timeout: 10
+      Handler: src/infrastructure/entrypoint/update-user-function.handler
+      Code: ../build/users-node
+      Role: !GetAtt UpdateUserRole.Arn
+      LoggingConfig:
+        LogFormat: JSON
+        LogGroup: !Ref UpdateUserLogGroup
+      Environment:
+        Variables:
+          USERS_TABLE: !Ref UsersTable
+          USERS_EMAIL_INDEX: email-index
+      Tags:
+        - Key: project
+          Value: reto-aws
+        - Key: service
+          Value: !Ref ServiceName
+
+  DeleteUserFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub ${ServiceName}-${Stage}-deleteUser
+      Description: Deletes a user by id from DynamoDB
+      Runtime: nodejs24.x
+      Architectures:
+        - arm64
+      MemorySize: 256
+      Timeout: 10
+      Handler: src/infrastructure/entrypoint/delete-user-function.handler
+      Code: ../build/users-node
+      Role: !GetAtt DeleteUserRole.Arn
+      LoggingConfig:
+        LogFormat: JSON
+        LogGroup: !Ref DeleteUserLogGroup
+      Environment:
+        Variables:
+          USERS_TABLE: !Ref UsersTable
+          USERS_EMAIL_INDEX: email-index
+      Tags:
+        - Key: project
+          Value: reto-aws
+        - Key: service
+          Value: !Ref ServiceName
+
+  SendEmailsFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub ${ServiceName}-${Stage}-sendEmails
+      Description: Emails a notification for every user created event in the queue
+      Runtime: nodejs24.x
+      Architectures:
+        - arm64
+      MemorySize: 256
+      Timeout: 10
+      Handler: src/infrastructure/entrypoint/send-emails-function.handler
+      Code: ../build/users-node
+      Role: !GetAtt SendEmailsRole.Arn
+      LoggingConfig:
+        LogFormat: JSON
+        LogGroup: !Ref SendEmailsLogGroup
+      Environment:
+        Variables:
+          NOTIFICATIONS_TOPIC_ARN: !Ref UserNotificationsTopic
+      Tags:
+        - Key: project
+          Value: reto-aws
+        - Key: service
+          Value: !Ref ServiceName
+
+  HttpApiLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/http-api/${ServiceName}-${Stage}
+      RetentionInDays: 7
+
+  HttpApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: !Sub ${ServiceName}-${Stage}
+      ProtocolType: HTTP
+      Tags:
+        project: reto-aws
+        service: !Ref ServiceName
+
+  HttpApiStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref HttpApi
+      StageName: $default
+      AutoDeploy: true
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 20
+        ThrottlingRateLimit: 10
+      AccessLogSettings:
+        DestinationArn: !GetAtt HttpApiLogGroup.Arn
+        Format: '{"requestId":"$context.requestId","ip":"$context.identity.sourceIp","requestTime":"$context.requestTime","httpMethod":"$context.httpMethod","routeKey":"$context.routeKey","status":"$context.status","protocol":"$context.protocol","responseLength":"$context.responseLength"}'
+      Tags:
+        project: reto-aws
+        service: !Ref ServiceName
+
+  CognitoAuthorizer:
+    Type: AWS::ApiGatewayV2::Authorizer
+    Properties:
+      ApiId: !Ref HttpApi
+      Name: cognitoAuthorizer
+      AuthorizerType: JWT
+      IdentitySource:
+        - $request.header.Authorization
+      JwtConfiguration:
+        Issuer: !Sub https://cognito-idp.${AWS::Region}.amazonaws.com/${CognitoUserPoolId}
+        Audience:
+          - !Ref CognitoClientId
+
+  GetUserIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Ref GetUserSnapStartAlias
+      PayloadFormatVersion: '2.0'
+      TimeoutInMillis: 30000
+
+  CreateUserIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Ref CreateUserSnapStartAlias
+      PayloadFormatVersion: '2.0'
+      TimeoutInMillis: 30000
+
+  UpdateUserIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt UpdateUserFunction.Arn
+      PayloadFormatVersion: '2.0'
+      TimeoutInMillis: 30000
+
+  DeleteUserIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt DeleteUserFunction.Arn
+      PayloadFormatVersion: '2.0'
+      TimeoutInMillis: 30000
+
+  GetUserRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /users/{id}
+      Target: !Sub integrations/${GetUserIntegration}
+      AuthorizationType: JWT
+      AuthorizerId: !Ref CognitoAuthorizer
+
+  CreateUserRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /users
+      Target: !Sub integrations/${CreateUserIntegration}
+      AuthorizationType: JWT
+      AuthorizerId: !Ref CognitoAuthorizer
+
+  UpdateUserRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PUT /users/{id}
+      Target: !Sub integrations/${UpdateUserIntegration}
+      AuthorizationType: JWT
+      AuthorizerId: !Ref CognitoAuthorizer
+
+  DeleteUserRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: DELETE /users/{id}
+      Target: !Sub integrations/${DeleteUserIntegration}
+      AuthorizationType: JWT
+      AuthorizerId: !Ref CognitoAuthorizer
+
+  GetUserInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref GetUserSnapStartAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/GET/users/*
+
+  CreateUserInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref CreateUserSnapStartAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/POST/users
+
+  UpdateUserInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref UpdateUserFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/PUT/users/*
+
+  DeleteUserInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref DeleteUserFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/DELETE/users/*
+
+  SendEmailsEventSourceMapping:
+    Type: AWS::Lambda::EventSourceMapping
+    Properties:
+      EventSourceArn: !GetAtt UsersCreatedQueue.Arn
+      FunctionName: !Ref SendEmailsFunction
+      Enabled: true
+      BatchSize: 10
+      MaximumBatchingWindowInSeconds: 5
+      FunctionResponseTypes:
+        - ReportBatchItemFailures
+
+Outputs:
+  HttpApiUrl:
+    Description: Base URL of the users API
+    Value: !Sub https://${HttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}
+  UsersTableName:
+    Description: DynamoDB table with the users
+    Value: !Ref UsersTable
+  UsersCreatedQueueUrl:
+    Description: Queue that receives the user created events
+    Value: !Ref UsersCreatedQueue
+  UsersCreatedDeadLetterQueueUrl:
+    Description: Queue that keeps the events that failed three times
+    Value: !Ref UsersCreatedDeadLetterQueue
+  UserNotificationsTopicArn:
+    Description: Topic that emails the user created notifications
+    Value: !Ref UserNotificationsTopic
+  DlqRedriveRoleArn:
+    Description: Role an operator assumes with MFA to redrive the DLQ
+    Value: !GetAtt DlqRedriveRole.Arn
